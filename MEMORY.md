@@ -48,7 +48,7 @@ Il componente centrale è lo script `oreilly_downloader.py`, strutturato in modo
                     │
                     └─► File di testo/capitoli (.html, .xhtml)
                           ├─► [to_xhtml(s, root_path, full_path)]
-                          │     - Normalizzazione tag e doctype XHTML
+                          │     - Rimozione di <script>/<noscript> e <link> root-relative (beacon Akamai)
                           │     - Iniezione CSS responsive in <head> per adattamento immagini/SVG/figure
                           │     - Riscrittura percorsi relativi via posixpath.relpath (es. ../Images/pic.png da Text/)
                           │     - Wrapping in <html xmlns="http://www.w3.org/1999/xhtml"> se incompleto
@@ -72,7 +72,8 @@ Il componente centrale è lo script `oreilly_downloader.py`, strutturato in modo
    - Esegue il download asincrono controllato da `asyncio.Semaphore` per prevenire rate-limiting (HTTP 429).
    - Invia i file `.html` e `.xhtml` a `to_xhtml()` prima della memorizzazione nello ZIP.
    - Aggiunge in coda ai file `.css` le regole di override responsive `RESPONSIVE_CSS`.
-11. **`to_xhtml(s, root_path, dest_path)`**: Converte l'HTML in XHTML valido con namespace OEBPS, inietta un blocco `<style>` con regole responsive (`max-width: 100% !important; height: auto !important;`) per impedire lo sbordamento delle immagini, e ripulisce gli attributi `src` e `href` convertendoli in percorsi relativi alla sottodirectory del file (es. `../Images/pic.png` da `Text/chapter.html`).
+11. **`to_xhtml(s, root_path, dest_path)`**: Converte l'HTML in XHTML valido con namespace OEBPS, inietta un blocco `<style>` con regole responsive (`max-width: 100% !important; height: auto !important;`) per impedire lo sbordamento delle immagini, rimuove script e riferimenti root-relative non presenti nell'archivio, e ripulisce gli attributi `src` e `href` convertendoli in percorsi relativi alla sottodirectory del file (es. `../Images/pic.png` da `Text/chapter.html`).
+12. **`_remove_element(el)`**: Helper che distacca un nodo dal tree preservando il testo adiacente (`tail`), usato da `to_xhtml()` per eliminare elementi indesiderati senza perdere contenuto.
 
 ---
 
@@ -112,6 +113,9 @@ Il componente centrale è lo script `oreilly_downloader.py`, strutturato in modo
 | Immagini o figure che sbordano dalla pagina nei reader EPUB | Dimensioni fisse in pixel (es. `width="1116"`) e assenza di regole CSS responsive nel frammento HTML | Iniezione automatica di `RESPONSIVE_CSS` (`img, svg { max-width: 100% !important; height: auto !important; }`, gestione `img.emoji` e `figure`) in `<head>` e in coda ai file `.css`. |
 | Copertina (`titlepage.xhtml`) non visualizzata | I file `.xhtml` non venivano processati da `to_xhtml()`, mantenendo percorsi API assoluti non validi | `fetch_book()` processa sia file `.html` che `.xhtml`. |
 | Rate limiting (HTTP 429) su libri enormi | Troppe richieste simultanee verso il server | Concorrenza limitata e configurabile con `asyncio.Semaphore` (default: 10). |
+| Token presente nel `.env` ma ignorato dallo script | La variabile era nominata `JWT` invece di `OREILLY_JWT` | `resolve_jwt()` legge solo `OREILLY_JWT`: correggere il nome della chiave in `.env` (o passare `--jwt`). Verificare sempre l'assenza del warning `No JWT provided`. |
+| Script JS e beacon Akamai dentro l'EPUB | O'Reilly inietta script di bot-detection in `toc01.html`, con path root-relative che non esistono nell'archivio | `to_xhtml()` rimuove tutti i `<script>`/`<noscript>` e i `<link>` con `href` root-relative, preservando i CSS relativi (es. `epub.css`). |
+| EPUB validato ma con capitoli brevi dopo una modifica al codice | Il file `.epub` era stato generato *prima* della correzione (file stale) | Controllare sempre la data di modifica del file (`ls -la *.epub`) e rigenerarlo dopo ogni modifica a `.env` o al codice. |
 
 ---
 
@@ -184,3 +188,19 @@ Il componente centrale è lo script `oreilly_downloader.py`, strutturato in modo
   - `fetch_book()` appende inoltre le regole di override a qualsiasi foglio di stile `.css` scaricato.
   - Aggiunti test di regressione dedicati per frammenti, documenti completi e file CSS.
   - Suite di test estesa a **21 test passati al 100%** (`uv run pytest`), lint e format conformi (`ruff`).
+
+### Sessione 7 - Diagnosi Token `.env` e Pulizia Beacon Akamai (2026-12-05)
+- **Attività**:
+  - **Diagnosi "capitoli incompleti"**: i capitoli scaricati contenevano solo ~2-3 KB (anteprima) invece del contenuto completo.
+    - Causa 1: il file `.env` conteneva la chiave `JWT=...` mentre lo script legge esclusivamente `OREILLY_JWT`. Il token era quindi ignorato e l'API restituiva contenuti troncati.
+    - Causa 2: un file `.epub` esistente era *stale* (generato alle 13:30, prima della correzione del `.env` alle 13:40).
+    - Soluzione: rinominata la chiave in `.env` (`sed -i 's/^JWT=/OREILLY_JWT=/' .env`) e rigenerati gli EPUB.
+  - **Pulizia beacon Akamai in `to_xhtml()`**: O'Reilly inietta i propri script di bot-detection nel documento di navigazione (`toc01.html`), con path root-relative (es. `/UqMtwx/ao/K9/...`) che non esistono nell'archivio e producevano riferimenti rotti.
+    - Aggiunto helper `_remove_element(el)` che distacca un nodo preservando il testo adiacente (`tail`).
+    - Rimozione di tutti i tag `<script>` e `<noscript>` (gli e-reader non eseguono JS).
+    - Rimozione dei `<link>` con `href` root-relative, preservando i fogli di stile relativi (`epub.css`).
+  - **Verifica end-to-end** su due libri con strutture differenti:
+    - `9781633434530` (144 file, capitoli in `EPUB/Text/`, immagini in `EPUB/Images/`): 11 capitoli da 49-116 KB, 112 immagini, 0 riferimenti rotti.
+    - `0642572456405` (360 file, capitoli alla radice, immagini in `EPUB/assets/`): 10 capitoli da 84-200 KB, 329 immagini, 0 riferimenti rotti, 0 script residui, CSS responsive 22/22.
+  - Suite di test estesa a **22 test passati al 100%** (`uv run pytest`), con nuovo test `test_to_xhtml_strips_scripts_and_absolute_links`.
+  - Nota ambiente: su Windows il working copy usa CRLF (`core.autocrlf=true`), quindi `ruff format --check` segnala i file finché non si esegue `ruff format .`; non è un problema di codice.

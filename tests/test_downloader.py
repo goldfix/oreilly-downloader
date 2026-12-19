@@ -250,6 +250,38 @@ def test_responsive_css_content():
     assert "img.emoji" in RESPONSIVE_CSS
 
 
+def test_to_xhtml_strips_scripts_and_absolute_links():
+    root_path = "/api/v2/epubs/urn:orm:book:12345/files/"
+    html_input = """<html xmlns="http://www.w3.org/1999/xhtml">
+      <head>
+        <title>nav</title>
+        <link rel="stylesheet" type="text/css" href="epub.css"/>
+        <link rel="stylesheet" type="text/css" href="/UqMtwx/ao/K9/OkR6f/lhuBi1Y"/>
+        <script src="/UqMtwx/ao/K9/b9h90GrXbptQz4V5/BzYlJg"/>
+      </head>
+      <body>
+        <p>Keep me</p>
+        <script>alert(1)</script>
+      </body>
+    </html>"""
+    output = to_xhtml(html_input, root_path, "toc01.html")
+    tree = etree.fromstring(output)
+    ns = "{http://www.w3.org/1999/xhtml}"
+
+    # All scripts (inline and external bot-detection beacons) are removed
+    assert tree.findall(f".//{ns}script") == []
+
+    # Only the relative stylesheet survives
+    links = tree.findall(f".//{ns}link")
+    assert len(links) == 1
+    assert links[0].get("href") == "epub.css"
+
+    # Content is untouched
+    paragraphs = tree.findall(f".//{ns}p")
+    assert len(paragraphs) == 1
+    assert paragraphs[0].text == "Keep me"
+
+
 def test_container_xml_valid():
     tree = etree.fromstring(CONTAINER)
     assert tree.tag == "{urn:oasis:names:tc:opendocument:xmlns:container}container"

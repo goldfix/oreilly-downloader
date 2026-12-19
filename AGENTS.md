@@ -32,6 +32,7 @@ oreilly-downloader/
 ├── ruff.toml                  # Configurazione linter e formatter Ruff
 ├── py_env.sh                  # Helper script per gestione e attivazione virtualenv con uv
 ├── py_var.sh                  # Variabili d'ambiente locali (NON committare)
+├── .env                       # OREILLY_JWT=<token> (NON committare)
 ├── tests/                     # Test unitari e di regressione
 │   └── test_downloader.py    # Test parsing URL/ID, conversione XHTML, container EPUB
 └── .gitignore                 # File e cartelle esclusi dal version control
@@ -56,6 +57,23 @@ oreilly-downloader/
 - **Non committare MAI token JWT, cookie, chiavi o file `.epub`** (il file `.gitignore` include già `*.epub`, `.env`, `py_var.sh`).
 - Verificare sempre lo stato di `git status` prima di qualsiasi commit.
 
+### Configurazione del Token (attenzione)
+- La variabile d'ambiente **deve chiamarsi esattamente `OREILLY_JWT`** (non `JWT`, non `TOKEN`).
+- `resolve_jwt()` legge solo `OREILLY_JWT` oppure il valore passato con `--jwt`.
+- Se il nome della chiave è sbagliato lo script stampa `Warning: No JWT provided ... Chapters may be truncated.` e l'API restituisce **capitoli troncati (~2-3 KB)**: è il sintomo tipico di questo errore.
+- Il token `orm-jwt` di O'Reilly scade rapidamente (ore): controllare `get_jwt_expiration()` e rinnovarlo se scaduto.
+
+### Diagnostica rapida (sintomi → cause)
+| Sintomo | Prima cosa da verificare |
+|---|---|
+| Capitoli brevi / solo l'inizio | JWT assente, mal nominato o scaduto; file `.epub` **stale** (data di modifica precedente alla correzione) |
+| Immagini non visibili nel reader | Percorsi relativi errati o asset mancanti nell'archivio |
+| Immagini che sbordano dalla pagina | `RESPONSIVE_CSS` non iniettato nel documento |
+| `0` file scaricati | Book ID errato (es. ISBN a 12 cifre senza check digit) |
+
+### Ambiente Windows
+- Il working copy usa CRLF (`core.autocrlf=true`), quindi `uv run ruff format --check .` può segnalare i file anche se il codice è corretto: eseguire `uv run ruff format .` prima del commit.
+
 ---
 
 ## 🔑 Comandi Essenziali
@@ -68,7 +86,7 @@ source py_env.sh active
 source py_env.sh init 3.12
 
 # Eseguire il downloader (accetta ID, URN o URL completo O'Reilly)
-python oreilly_downloader.py <BOOK_ID_OR_URL> [--jwt 'ORM_JWT_TOKEN'] [-o OUTPUT_PATH] [-c CONCURRENCY]
+uv run python oreilly_downloader.py <BOOK_ID_OR_URL> [--jwt 'ORM_JWT_TOKEN'] [-o OUTPUT_PATH] [-c CONCURRENCY]
 
 # Eseguire i test con pytest
 uv run pytest
@@ -78,6 +96,9 @@ uv run ruff check .
 
 # Formattazione con Ruff
 uv run ruff format .
+
+# Verificare la presenza e la scadenza del token configurato
+uv run python -c "from oreilly_downloader import resolve_jwt, get_jwt_expiration; t=resolve_jwt(); print(bool(t), get_jwt_expiration(t))"
 ```
 
 ---
@@ -89,3 +110,4 @@ uv run ruff format .
 3. Esegui `uv run ruff format .` per la formattazione coerente del codice.
 4. Assicurati che non siano inclusi token, cookie, chiavi private o file `.epub` (`git status`).
 5. Aggiorna `MEMORY.md` nella sezione *Log delle Sessioni* descrivendo le modifiche apportate.
+6. Se hai modificato `to_xhtml()` o il packaging, rigenera un EPUB reale e verifica: capitoli di dimensione plausibile, `0` riferimenti rotti, `0` script residui, CSS responsive presente.

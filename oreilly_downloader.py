@@ -157,6 +157,20 @@ def resolve_output_path(output_arg: str | None, book_id: str) -> Path:
     return out_path
 
 
+def _remove_element(el) -> None:
+    """Detach an element from its tree, preserving any tail text."""
+    parent = el.getparent()
+    if parent is None:
+        return
+    if el.tail:
+        previous = el.getprevious()
+        if previous is not None:
+            previous.tail = (previous.tail or "") + el.tail
+        else:
+            parent.text = (parent.text or "") + el.tail
+    parent.remove(el)
+
+
 def to_xhtml(s: bytes | str, root_path: str, dest_path: str) -> bytes:
     """Convert HTML content to valid XHTML conforming to EPUB specifications.
 
@@ -168,6 +182,15 @@ def to_xhtml(s: bytes | str, root_path: str, dest_path: str) -> bytes:
     dest_dir = posixpath.dirname(dest_path)
 
     for el in list(tree.iter()):
+        if not isinstance(el.tag, str):
+            continue
+
+        # EPUB readers do not execute scripts, and O'Reilly injects bot-detection
+        # beacons pointing to root-relative paths that are not part of the archive.
+        if el.tag.lower() in ("script", "noscript"):
+            _remove_element(el)
+            continue
+
         for attr in ["href", "src"]:
             val = el.get(attr)
             if not val or not isinstance(val, str):
@@ -177,6 +200,10 @@ def to_xhtml(s: bytes | str, root_path: str, dest_path: str) -> bytes:
                 if dest_dir:
                     rel = posixpath.relpath(rel, dest_dir)
                 el.set(attr, rel)
+            elif val.startswith("/") and el.tag.lower() == "link":
+                # Root-relative stylesheet that does not exist inside the EPUB.
+                _remove_element(el)
+                break
 
     if not isinstance(tree.tag, str) or tree.tag.lower() != "html":
         wrapper = etree.Element(
